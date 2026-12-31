@@ -1,0 +1,148 @@
+# Spark Guard
+
+A small tool that lowers the GPU clock limit when a DGX Spark (or other GB10 machine) runs hot, and raises it again when it cools.
+
+**It changes your GPU clock limit**, so read the limits at the end before you use it.
+
+## You may not need it
+
+In [our own 10-minute test](https://github.com/Mrsparky-lab/Spark-research/blob/main/docs/thermal.md), a steady GPU load reached 78 to 81 °C on the hottest sensor and nothing slowed down. Many workloads never get near the point where this tool acts. Look first:
+
+```
+python3 sparkguard.py show
+```
+
+That prints every temperature sensor and changes nothing.
+
+## Why we wrote it
+
+`nvidia-smi` shows one temperature. Linux on our Sparks shows seven more, and the hottest of those is often well above it. During a long job on 31 December 2026 the hottest one read 91 °C while `nvidia-smi` showed 79 °C.
+
+These are the lines from our guard's logs where the hottest sensor was at 89 °C or more. The logs do not cover cooler moments, so this is not an all-day average:
+
+| | Worker | Second Spark |
+|---|---|---|
+| Lines at 89 °C or more | 410 | 54 |
+| Typical gap (median) | 16.5 °C | 26 °C |
+| Largest gap | 42 °C | 44 °C |
+| Typical gap when `nvidia-smi` showed 75 °C or more | 11 °C (4 to 18) | 9 °C (8 to 9) |
+| Typical gap when `nvidia-smi` showed under 60 °C | 37 °C | 40 °C |
+
+The largest gaps came while the GPU sensor was fairly cool. That suggests the heat was coming from another part of the chip, but the logs do not say which part.
+
+**Which sensor is it?** Linux calls all seven `acpitz`. The firmware names are `TSOC`, `TS0E`, `TS0P`, `TS1E`, `TS1P`, `TGPU` and `TUNC`. Our old log did not record which one was hottest. This version does. In three hours of readings on the worker, `TSOC` was the hottest in 305 of the 306 readings at 85 °C or more, and `TGPU` in the other one. We have not found a document that says what each one measures, so we are not guessing.
+
+All seven report a critical temperature of 104.8 °C on our machines. `show` prints yours.
+
+## What it does
+
+Every 5 seconds it takes the highest reading of all sensors:
+
+- **90 °C or more, three times in a row:** lower the clock limit one step (2600, 2400, 2200, 2000, 1800, 1600 MHz).
+- **82 °C or less for 2 minutes:** raise it one step. The wait gets longer if that keeps failing, as explained below.
+- **60 °C or less for 2 minutes:** the job is probably over, so raise it one step even if the wait had become longer.
+- **98 °C:** go straight to the lowest step. It can also stop systemd user services, but only ones you name. That is **off** by default.
+- **Some sensors missing:** it may slow down, but it will not speed up.
+- **No sensor readable for a minute:** go to the lowest step. An unreadable temperature is never treated as cool.
+- **The clock change fails:** log it and try again.
+
+Every number is in [config.example.toml](config.example.toml).
+
+## How often ours acted
+
+The version we have been running uses the same temperatures and steps:
+
+| | Period in 2026 | Steps down | Steps up | Emergencies |
+|---|---|---|---|---|
+| Worker | 29 Dec 02:48 to 31 Dec 13:45 | 53 | 53 | 0 |
+| Second Spark | 30 Dec 01:53 to 31 Dec 12:44 | 5 | 5 | 0 |
+
+**These counts are not typical of a stock machine.** The worker sits on a custom 3D-printed stand. Both Sparks are on a shelf with extractor fans above them and the air inlet below, and we changed the airflow partway through. At first one fan blew inward and one outward. Since 30 December at about 15:00 both blow outward. The worker stepped down 20 times before that change and 33 times after, but the jobs were different, so those counts say nothing about the fans.
+
+**The fan direction does seem to matter.** We ran the same 10-minute GPU test on both Sparks before and after. This is the mean of the hottest sensor over the last five minutes:
+
+| | One fan in, one out (29 Dec) | Both out (31 Dec) |
+|---|---|---|
+| Worker | 81.9 °C (85.9 °C on a newer stand) | 74.8 °C |
+| Second Spark | 68.3 °C (67.5 °C) | 75.2 °C |
+
+The figures in brackets are from a second run that day, with the worker on a different stand. Speed and clocks were about the same in every run, and the guard did not step down in the 31 December test.
+
+The worker got cooler and the second Spark got warmer, so the average of the two hardly moved (75.1 and 75.0 °C). That fits the idea that the old setup carried warm air to the worker, but it does not prove it. It is one run, we did not record the room temperature, and the second Spark had only 2.5 minutes to cool down before it started.
+
+**It see-saws.** Under a steady heavy load the worker kept going between 2200 and 2400 MHz. On 31 December it was usually too hot again 2 to 3 minutes after stepping up.
+
+So this version waits longer. If it gets hot within 15 minutes of a step up, the next wait doubles, up to 30 minutes. In a simple simulation with made-up temperatures, that cut the changes in six hours from 94 to 27.
+
+## Our trials on a real Spark
+
+On 31 December this version ran on the worker twice in place of the old one, for 2 hours 24 minutes and then for 35 minutes. These are the figures from the first trial:
+
+| | Old version | This version |
+|---|---|---|
+| Time under heavy load | 66 minutes | 68 minutes |
+| Steps down in that time | 12 | 7 |
+
+In the second trial it stepped down once in 29 minutes of heavy load. The jobs were not the same, so treat this as a sign that the longer wait helps, not proof. It still see-saws, just less often.
+
+- **It works on real hardware.** Over both trials there were 8 steps down and 10 up, with no failed change and no missing reading. The clock was never above the limit in a reading.
+- **The hottest reading was 92.1 °C.** The emergency level was never reached.
+- **Average clock under heavy load:** 2241 and 2205 MHz in the two heavy stretches of the first trial, and 2330 MHz in the second trial.
+- **The first steps did little.** Under this load the GPU ran at about 2350 MHz by itself, so limits of 2600 and 2400 MHz hardly changed anything. The step to 2200 MHz did the work. If yours is the same, a shorter `steps_mhz` list would act sooner.
+- **Returning to full speed was slow, so we added the 60 °C rule.** In the first trial it took 20 minutes after the job ended, on a machine at about 40 °C. Replaying those readings with the new rule gives 6 and a half minutes.
+- **The 60 °C rule has not been needed on a real Spark yet.** In the second trial normal clocks were back 4 minutes after the job ended, but the wait had not become longer, so the guard would have done the same without the rule.
+- **A dry run is only a guide.** It ran beside the real one and made different choices (6 down, 9 up), because its own steps do not cool anything.
+
+## CPU-heavy work
+
+It does not help much there. It watches every sensor, so it may well react to heat from the CPU. But the only thing it can turn down is the GPU clock, and that does little when the CPU is the cause.
+
+None of the sensors on our Sparks is labelled as CPU. Linux does offer a frequency limit for each CPU core (`scaling_max_freq` under `/sys/devices/system/cpu/cpufreq`). We have not tried it. **If you have a good way of handling CPU heat on a Spark, please tell us.**
+
+## Set it up
+
+1. **Try a dry run.** It reads real temperatures and logs what it would do, without changing anything.
+
+   ```
+   python3 sparkguard.py run --dry-run
+   ```
+
+2. **Allow only the clock commands.** Changing the clock needs root. Please do not give your user passwordless sudo for everything. This prints a rule that allows only the exact commands the guard uses:
+
+   ```
+   python3 sparkguard.py sudoers > /tmp/sparkguard.sudoers
+   cat /tmp/sparkguard.sudoers        # read it first
+   sudo visudo -cf /tmp/sparkguard.sudoers && sudo install -m 0440 /tmp/sparkguard.sudoers /etc/sudoers.d/sparkguard
+   ```
+
+   Any program running as your user can then set those clock limits too. If you change `steps_mhz` or `max_mhz`, make the rule again.
+
+3. **Start it.** The unit file expects this repo in `~/spark-guard`. Edit the path if you cloned it somewhere else.
+
+   ```
+   mkdir -p ~/.config/systemd/user
+   cp sparkguard.service ~/.config/systemd/user/
+   systemctl --user daemon-reload
+   systemctl --user enable --now sparkguard
+   loginctl enable-linger
+   ```
+
+The log is `~/.local/state/sparkguard/guard.log`. Do not run it next to another tool that sets the GPU clock. Going back to normal clocks also removes a limit you set by hand, so put a permanent limit in `max_mhz` instead.
+
+## Remove it
+
+Stopping the guard leaves the last clock limit in place. `reset` puts the clocks back to normal, so run it before you delete the sudo rule:
+
+```
+systemctl --user disable --now sparkguard
+python3 sparkguard.py reset
+sudo rm /etc/sudoers.d/sparkguard
+rm ~/.config/systemd/user/sparkguard.service
+```
+
+## Limits
+
+- Our logs come from two ASUS Ascent GX10 machines, one of them on a custom stand, on a shelf with extractor fans, running an earlier version of this tool. This tidied version has run for about 3 hours in all on one of them. We used our existing sudo rights for that, so the narrow sudo rule above has only had its syntax checked. The emergency action has only been tested with made-up temperatures.
+- When it acts, your GPU is slower. That is how it works.
+- It does not replace good airflow or the machine's own protection.
+- We cannot promise it prevents damage.

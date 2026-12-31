@@ -1,0 +1,38 @@
+# Copy to ~/.config/sparkguard/config.toml. Every line is optional: these are the defaults.
+
+check_seconds = 5
+
+# Step the GPU clock limit down after this many checks in a row at or above down_c.
+down_c = 90
+down_checks = 3
+
+# Step back up after this long at or below up_c.
+up_c = 82
+up_seconds = 120
+
+# If it gets hot again within settle_seconds of a step up, the wait doubles,
+# up to max_up_seconds. This is there to calm the see-saw. Set max_up_seconds
+# to the same value as up_seconds to switch it off.
+settle_seconds = 900
+max_up_seconds = 1800
+
+# At or below this the machine counts as cold, so the job is over: use the
+# normal wait (up_seconds) even if the wait had been lengthened.
+cold_c = 60
+
+# Clock limits to step through, highest first.
+steps_mhz = [2600, 2400, 2200, 2000, 1800, 1600]
+
+# A permanent upper limit in MHz. 0 means normal clocks when cool.
+max_mhz = 0
+
+# No sensor readable for this many checks: go to the lowest step.
+blind_checks = 12
+
+# At this temperature, go straight to the lowest step.
+emergency_c = 98
+
+# And stop these systemd user services. Empty means stop nothing (the default).
+# Full names only, no wildcards. Anything unsaved in them is lost.
+emergency_stop_units = []
+# emergency_stop_units = ["my-training.service"]

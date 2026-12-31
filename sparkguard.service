@@ -1,0 +1,12 @@
+# Copy to ~/.config/systemd/user/sparkguard.service and set the path below.
+[Unit]
+Description=Spark Guard: lowers the GPU clock limit when the machine runs hot
+
+[Service]
+ExecStart=/usr/bin/python3 %h/spark-guard/sparkguard.py run
+Restart=always
+RestartSec=5
+# Do not add NoNewPrivileges here: it would block sudo, which the clock change needs.
+
+[Install]
+WantedBy=default.target
