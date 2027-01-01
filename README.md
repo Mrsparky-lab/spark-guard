@@ -140,6 +140,10 @@ sudo rm /etc/sudoers.d/sparkguard
 rm ~/.config/systemd/user/sparkguard.service
 ```
 
+## Printed stand
+
+The stand one of our Sparks sits on is in [stand/](stand/), with what we measured. It did not run cooler than our old one.
+
 ## Limits
 
 - Our logs come from two ASUS Ascent GX10 machines, one of them on a custom stand, on a shelf with extractor fans, running an earlier version of this tool. This tidied version has run for about 3 hours in all on one of them. We used our existing sudo rights for that, so the narrow sudo rule above has only had its syntax checked. The emergency action has only been tested with made-up temperatures.
