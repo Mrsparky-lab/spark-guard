@@ -144,6 +144,10 @@ rm ~/.config/systemd/user/sparkguard.service
 
 The stand one of our Sparks sits on is in [stand/](stand/), with what we measured. It did not run cooler than our old one.
 
+## Help wanted
+
+Known issues, and the things we would like help with, are in [CONTRIBUTING.md](CONTRIBUTING.md). Readings from other machines are especially welcome.
+
 ## Limits
 
 - Our logs come from two ASUS Ascent GX10 machines, one of them on a custom stand, on a shelf with extractor fans, running an earlier version of this tool. This tidied version has run for about 3 hours in all on one of them. We used our existing sudo rights for that, so the narrow sudo rule above has only had its syntax checked. The emergency action has only been tested with made-up temperatures.

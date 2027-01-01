@@ -1,0 +1,13 @@
+name: Share your readings or results
+description: Numbers from your own machine, whether they agree with ours or not
+labels: [help wanted]
+body:
+  - type: input
+    attributes: {label: Your machine, placeholder: "Make and model"}
+    validations: {required: true}
+  - type: textarea
+    attributes: {label: What you ran, description: "The command, software versions and number of runs"}
+    validations: {required: true}
+  - type: textarea
+    attributes: {label: Your results}
+    validations: {required: true}
