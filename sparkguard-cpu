@@ -1,0 +1,51 @@
+#!/bin/sh
+# Root helper for Spark Guard's optional CPU step. Install it owned by root:
+#   sudo install -m 0755 sparkguard-cpu /usr/local/sbin/sparkguard-cpu
+# It knows four fixed words and takes no numbers, so the sudo rule can stay narrow.
+#   check    does this machine suit the CPU step? (changes nothing)
+#   status   is our limit on? (changes nothing)
+#   limit    lower the big CPU cores to LIMIT
+#   restore  put back exactly what was there before
+# Do not go much below 3000000: at 2400000 Linux moved all work to the small cores.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+LIMIT=3000000
+ROOT=${SPARKGUARD_TEST_ROOT:-}
+[ "$(id -u)" = 0 ] && ROOT=
+CPUS=$ROOT/sys/devices/system/cpu/cpufreq
+SAVED=$ROOT/run/sparkguard-cpu.saved
+
+read1() { cat "$1" 2>/dev/null; }
+top() { for p in "$CPUS"/policy*; do read1 "$p/cpuinfo_max_freq"; done | sort -n | uniq; }
+big() { m=$(top | tail -n 1); for p in "$CPUS"/policy*; do [ "$(read1 "$p/cpuinfo_max_freq")" = "$m" ] && echo "$p"; done; }
+
+suits() {
+  [ "$(top | wc -l)" = 2 ] || { echo "not two kinds of CPU core"; return 1; }
+  [ "$(top | head -n 1)" -lt $LIMIT ] && [ "$(top | tail -n 1)" -gt $LIMIT ] || { echo "the limit does not lie between the two core types"; return 1; }
+}
+
+case "$1" in
+  check)
+    suits || exit 1
+    [ -f "$SAVED" ] && exit 0
+    for p in $(big); do [ "$(read1 "$p/scaling_max_freq")" -gt $LIMIT ] && exit 0; done
+    echo "the big cores are already at or below the limit"; exit 1 ;;
+  status)
+    [ -f "$SAVED" ] && echo on || echo off ;;
+  limit)
+    suits || exit 1
+    if [ ! -f "$SAVED" ]; then
+      for p in $(big); do echo "${p##*/} $(read1 "$p/scaling_max_freq")"; done > "$SAVED.new" && mv "$SAVED.new" "$SAVED" || exit 1
+    fi
+    for p in $(big); do
+      if [ "$(read1 "$p/scaling_max_freq")" -gt $LIMIT ]; then echo $LIMIT > "$p/scaling_max_freq" || exit 1; fi
+      [ "$(read1 "$p/scaling_max_freq")" -le $LIMIT ] || exit 1
+    done ;;
+  restore)
+    [ -f "$SAVED" ] || exit 0
+    while read -r name freq; do
+      case "$name$freq" in *[!a-z0-9]*) exit 1 ;; esac
+      echo "$freq" > "$CPUS/$name/scaling_max_freq" && [ "$(read1 "$CPUS/$name/scaling_max_freq")" = "$freq" ] || exit 1
+    done < "$SAVED"
+    rm -f "$SAVED" ;;
+  *) echo "use: check, status, limit or restore" >&2; exit 2 ;;
+esac

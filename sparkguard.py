@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Spark Guard: lowers the GPU clock limit when a DGX Spark / GB10 runs hot.
 
-This tool CHANGES something: the GPU clock limit, through nvidia-smi.
+This tool CHANGES something: the GPU clock limit, through nvidia-smi. With the
+optional CPU step it also limits the big CPU cores, through sparkguard-cpu.
 Standard library only (Python 3.11+).
 
   sparkguard.py show             print every temperature sensor (changes nothing)
@@ -23,6 +24,8 @@ import tomllib
 from pathlib import Path
 
 SMI = "/usr/bin/nvidia-smi"
+CPU_TOOL = "/usr/local/sbin/sparkguard-cpu"
+CPU_ZONES, GPU_ZONE = ("TS0E", "TS0P", "TS1E", "TS1P"), "TGPU"  # TSOC only repeats the highest
 ZONES = Path("/sys/class/thermal")
 DEFAULT_CONFIG = "~/.config/sparkguard/config.toml"
 STATE_DIR = "~/.local/state/sparkguard"
@@ -35,6 +38,7 @@ DEFAULTS = {
     "steps_mhz": [2600, 2400, 2200, 2000, 1800, 1600],
     "max_mhz": 0,
     "emergency_stop_units": [],
+    "cpu_step": False, "cpu_margin_c": 3,
 }
 
 
@@ -49,10 +53,12 @@ def check_config(raw):
     c = {**DEFAULTS, **raw}
     whole = lambda v: isinstance(v, int) and not isinstance(v, bool)
     for k, v in c.items():
-        if k not in ("steps_mhz", "emergency_stop_units") and (not whole(v) or v < (0 if k == "max_mhz" else 1)):
+        if k not in ("steps_mhz", "emergency_stop_units", "cpu_step") and (not whole(v) or v < (0 if k == "max_mhz" else 1)):
             raise ConfigError(f"{k} must be a whole number above 0")
     if not c["cold_c"] < c["up_c"] < c["down_c"] < c["emergency_c"]:
         raise ConfigError("temperatures must go cold_c < up_c < down_c < emergency_c")
+    if not isinstance(c["cpu_step"], bool):
+        raise ConfigError("cpu_step must be true or false")
     steps = c["steps_mhz"]
     if not isinstance(steps, list) or not steps or not all(whole(s) and 300 <= s <= 4000 for s in steps) \
             or steps != sorted(set(steps), reverse=True):
@@ -83,16 +89,18 @@ label = lambda mhz: f"{mhz} MHz" if mhz else "normal"
 class Guard:
     """The rules, with no hardware in them, so they can be tested with made-up temperatures."""
 
-    def __init__(self, cfg, level=0):
-        self.cfg, self.level = cfg, level
+    def __init__(self, cfg, level=0, cpu=None):
+        # cpu: None = no CPU step, False = available, True = the big cores are limited now
+        self.cfg, self.level, self.cpu = cfg, level, cpu
         self.hot = self.blind = 0
         self.cool_since = self.cold_since = self.last_up = None
         self.wait = cfg["up_seconds"]
 
-    def decide(self, temp, complete, now):
+    def decide(self, temp, complete, now, cpu_hot=False):
         """temp is None when nothing could be read. complete is False when some
         sensors are missing: then we may slow down, but never speed up.
-        Returns (state, new level or None)."""
+        cpu_hot is True when the CPU side is clearly the hottest part.
+        Returns (state, action): a new GPU level, "cpu limit", "cpu restore" or None."""
         c, lowest = self.cfg, len(self.cfg["levels"]) - 1
         if temp is None or not complete or temp > c["cold_c"]:
             self.cold_since = None
@@ -111,6 +119,8 @@ class Guard:
         if temp >= c["down_c"]:
             self.cool_since = None
             self.hot += 1
+            if self.hot >= c["down_checks"] and cpu_hot and self.cpu is False:
+                return "hot", "cpu limit"  # the GPU is only slowed if this is not enough
             return "hot", self.level + 1 if self.hot >= c["down_checks"] and self.level < lowest else None
         self.hot = 0
         if temp > c["up_c"] or not complete:
@@ -120,18 +130,24 @@ class Guard:
             self.cool_since = now
         # The longer wait is for a machine under load. Once it is properly cold, the normal one will do.
         ready = now - self.cool_since >= self.wait or (self.cold_since is not None and now - self.cold_since >= c["up_seconds"])
-        return "ok", self.level - 1 if self.level > 0 and ready else None
+        if not ready:
+            return "ok", None
+        return "ok", self.level - 1 if self.level > 0 else "cpu restore" if self.cpu else None
 
-    def applied(self, level, now):
+    def applied(self, action, now):
         """Call only after the clock really changed. If it failed, the same
         decision comes back at the next check."""
-        if level < self.level:
+        if action == "cpu restore" or (isinstance(action, int) and action < self.level):
             self.last_up = now
         elif self.last_up is not None:
             # Too hot again soon after speeding up: wait twice as long next time.
             self.wait = min(self.wait * 2, self.cfg["max_up_seconds"])
             self.last_up = None
-        self.level, self.hot, self.cool_since, self.cold_since = level, 0, None, None
+        if isinstance(action, int):
+            self.level = action
+        else:
+            self.cpu = action == "cpu limit"
+        self.hot, self.cool_since, self.cold_since = 0, None, None
 
 
 # ---------------------------------------------------------------- hardware
@@ -179,6 +195,23 @@ def set_clock(mhz, run=subprocess.run):
         return False, str(e)[:200]
 
 
+def cpu_tool(word, run=subprocess.run):
+    """(worked, message). Only 'limit' and 'restore' need root."""
+    cmd = [CPU_TOOL, word] if word in ("check", "status") or os.geteuid() == 0 else ["sudo", "-n", CPU_TOOL, word]
+    try:
+        r = run(cmd, capture_output=True, text=True, timeout=15)
+        return r.returncode == 0, (r.stdout.strip() or r.stderr.strip()).replace("\n", " ")[:200]
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, str(e)[:200]
+
+
+def cpu_is_hottest(zones, margin):
+    """True only when both sides can be read and the CPU side is clearly hotter."""
+    good = {n: c for n, c in zones if c is not None}
+    cpu = [good[n] for n in CPU_ZONES if n in good]
+    return bool(cpu) and GPU_ZONE in good and max(cpu) - good[GPU_ZONE] >= margin
+
+
 def hottest(zones, gpu_c, expected):
     """(temperature, sensor name, all sensors present). Zones are what we guard by:
     with every zone unreadable the answer is 'unknown', even if the GPU sensor
@@ -190,12 +223,20 @@ def hottest(zones, gpu_c, expected):
 
 
 class Runner:
-    def __init__(self, cfg, folder, dry=False, zones=read_zones, gpu=read_gpu, setter=set_clock, run=subprocess.run):
+    def __init__(self, cfg, folder, dry=False, zones=read_zones, gpu=read_gpu, setter=set_clock, run=subprocess.run,
+                 cpu=cpu_tool):
         self.cfg, self.folder, self.dry = cfg, folder, dry
-        self.zones, self.gpu, self.setter, self.run = zones, gpu, setter, run
+        self.zones, self.gpu, self.setter, self.run, self.cpu = zones, gpu, setter, run, cpu
         self.expected, self.previous = 0, ""
         self.cap_file = folder / "cap"
-        self.guard = Guard(cfg, self.remembered())
+        self.cpu_note, limited = "", None
+        if cfg["cpu_step"]:
+            ok, why = cpu("check")
+            if ok:
+                limited = not dry and cpu("status")[1] == "on"
+            else:
+                self.cpu_note = f"CPU step is off: {why or 'no answer'}"
+        self.guard = Guard(cfg, self.remembered(), limited)
 
     def remembered(self):
         if self.dry:
@@ -211,7 +252,15 @@ class Runner:
         with open(self.folder / "guard.log", "a", encoding="utf-8") as f:
             f.write(line + "\n")
 
-    def change(self, level):
+    def change(self, action):
+        if isinstance(action, str):
+            if self.dry:
+                return True
+            ok, why = self.cpu(action.split()[1])
+            if not ok:
+                self.log(f"FAILED: {action}: {why or 'no message'}. Will try again.")
+            return ok
+        level = action
         mhz = self.cfg["levels"][level]
         if self.dry:
             return True
@@ -226,21 +275,31 @@ class Runner:
         # Leave clocks alone unless we hold a limit, so we do not undo one set by hand.
         if self.cfg["levels"][self.guard.level]:
             self.change(self.guard.level)
-        self.log(f"START limit={label(self.cfg['levels'][self.guard.level])}")
+        self.log(f"START limit={label(self.cfg['levels'][self.guard.level])}" + (", CPU step on" if self.guard.cpu is not None else ""))
+        if self.cpu_note:
+            self.log(self.cpu_note)
 
     def check(self, now):
         g, levels = self.guard, self.cfg["levels"]
         zones, (gpu_c, mhz) = self.zones(), self.gpu()
         self.expected = max(self.expected, sum(c is not None for _, c in zones))
         temp, name, complete = hottest(zones, gpu_c, self.expected)
-        state, target = g.decide(temp, complete, now)
+        state, target = g.decide(temp, complete, now, cpu_is_hottest(zones, self.cfg["cpu_margin_c"]))
         facts = f"hottest={'unknown' if temp is None else f'{temp:.0f}C'} ({name or 'no sensor'}) gpu_sensor={gpu_c}C clock={mhz}MHz"
         if state != self.previous and state != "ok":
             self.log(f"{state.upper()} {facts}")
         if state == "emergency" and self.previous != "emergency":
             self.stop_units()
         self.previous = state
-        if target is not None:
+        if g.cpu is False and (state == "emergency" or state == "blind" and g.blind >= self.cfg["blind_checks"]):
+            if self.change("cpu limit"):  # in an emergency both limits go on together
+                g.cpu = True
+                self.log(f"CPU LIMIT {facts}")
+        if isinstance(target, str):
+            if self.change(target):
+                g.applied(target, now)
+                self.log(f"{target.upper()} {facts}")
+        elif target is not None:
             before = levels[g.level]
             up = target < g.level
             if self.change(target):
@@ -248,7 +307,7 @@ class Runner:
                 self.log(f"{'UP' if up else 'DOWN'} {facts} limit {label(before)} -> {label(levels[target])}"
                          + ("" if up else f", next step up after {g.wait // 60} min cool, sooner if cold"))
         self.save({"t": int(time.time()), "state": state, "hottest_c": None if temp is None else round(temp), "sensor": name,
-                   "gpu_c": gpu_c, "clock_mhz": mhz, "limit_mhz": levels[g.level], "dry_run": self.dry})
+                   "gpu_c": gpu_c, "clock_mhz": mhz, "limit_mhz": levels[g.level], "cpu_limited": bool(g.cpu), "dry_run": self.dry})
 
     def stop_units(self):
         for u in self.cfg["emergency_stop_units"]:
@@ -287,6 +346,8 @@ def sudoers(cfg, user):
     if not re.fullmatch(r"[a-z_][a-z0-9_-]*", user):
         raise ConfigError("unusual user name, please write the rule by hand")
     cmds = [" ".join(clock_args(m)).replace(",", r"\,") for m in sorted({0, *cfg["levels"]})]
+    if cfg["cpu_step"]:
+        cmds += [f"{CPU_TOOL} limit", f"{CPU_TOOL} restore"]
     return f"{user} ALL=(root) NOPASSWD: " + ", \\\n    ".join(cmds)
 
 
@@ -321,7 +382,11 @@ def main(argv=None):
             ok, why = set_clock(0)
             if ok:
                 (folder / "cap").unlink(missing_ok=True)
-            print("Clocks are back to normal." if ok else f"Could not reset the clocks: {why}")
+            print("GPU clocks are back to normal." if ok else f"Could not reset the GPU clocks: {why}")
+            if Path(CPU_TOOL).exists() and cpu_tool("status")[1] == "on":
+                cpu_ok, why = cpu_tool("restore")
+                print("CPU limit is off." if cpu_ok else f"Could not lift the CPU limit: {why}")
+                ok = ok and cpu_ok
             return 0 if ok else 1
         r = Runner(cfg, folder, dry)
         r.start()

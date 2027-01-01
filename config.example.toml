@@ -36,3 +36,9 @@ emergency_c = 98
 # Full names only, no wildcards. Anything unsaved in them is lost.
 emergency_stop_units = []
 # emergency_stop_units = ["my-training.service"]
+
+# Optional CPU step. When the CPU side is the hottest part by cpu_margin_c or
+# more, limit the big CPU cores to 3000 MHz first, and slow the GPU only if that
+# is not enough. Needs the sparkguard-cpu helper, see the README.
+cpu_step = false
+cpu_margin_c = 3
