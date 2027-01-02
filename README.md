@@ -28,9 +28,9 @@ These are the lines from our guard's logs where the hottest sensor was at 89 °C
 | Typical gap when `nvidia-smi` showed 75 °C or more | 11 °C (4 to 18) | 9 °C (8 to 9) |
 | Typical gap when `nvidia-smi` showed under 60 °C | 37 °C | 40 °C |
 
-The largest gaps came while the GPU sensor was fairly cool. That suggests the heat was coming from another part of the chip, but the logs do not say which part.
+The largest gaps came while the GPU sensor was fairly cool. That suggests the heat was coming from another part of the chip, probably the CPU.
 
-**Which sensor is it?** Linux calls all seven `acpitz`. The firmware names are `TSOC`, `TS0E`, `TS0P`, `TS1E`, `TS1P`, `TGPU` and `TUNC`. Our old log did not record which one was hottest. This version does. In three hours of readings on the worker, `TSOC` was the hottest in 305 of the 306 readings at 85 °C or more, and `TGPU` in the other one. We have not found a document that says what each one measures, so we are not guessing.
+**Which sensor is it?** Linux calls all seven `acpitz`. The firmware names are `TSOC`, `TS0E`, `TS0P`, `TS1E`, `TS1P`, `TGPU` and `TUNC`. `TSOC` is not a place of its own: in 4,671 readings on our two Sparks it was always within 0.1 °C of the highest of the other six. `TS0P` follows a busy program on CPU cores 5 to 9 and `TS1P` one on cores 15 to 19, so those two sit near the big CPU cores. `TGPU` is the hottest under a pure GPU load. This is what we measured, not official documentation.
 
 All seven report a critical temperature of 104.8 °C on our machines. `show` prints yours.
 
@@ -68,7 +68,7 @@ The version we have been running uses the same temperatures and steps:
 
 The figures in brackets are from a second run that day, with the worker on a different stand. Speed and clocks were about the same in every run, and the guard did not step down in the 31 December test.
 
-The worker got cooler and the second Spark got warmer, so the average of the two hardly moved (75.1 and 75.0 °C). That fits the idea that the old setup carried warm air to the worker, but it does not prove it. It is one run, we did not record the room temperature, and the second Spark had only 2.5 minutes to cool down before it started.
+**Correction, 2 January 2027:** we first wrote that the heat was now shared more evenly. Later tests do not support that. The second Spark started the 31 December test 8 °C warmer. Counted from the starting temperature, the worker heated up by 36 °C instead of 40, and the second Spark by 30 °C instead of 31. So the change seems to have helped the worker by about 4 °C. One or two runs for each setup.
 
 **It see-saws.** Under a steady heavy load the worker kept going between 2200 and 2400 MHz. On 31 December it was usually too hot again 2 to 3 minutes after stepping up.
 
@@ -95,9 +95,20 @@ In the second trial it stepped down once in 29 minutes of heavy load. The jobs w
 
 ## CPU-heavy work
 
-It does not help much there. It watches every sensor, so it may well react to heat from the CPU. But the only thing it can turn down is the GPU clock, and that does little when the CPU is the cause.
+It does not help much there. It watches every sensor, so it also reacts to heat from the CPU. But the only thing it can turn down is the GPU clock. On 1 January 2027 a software build ran next to a model, the CPU was about 14 °C hotter than the GPU, and our guard slowed the GPU.
 
-None of the sensors on our Sparks is labelled as CPU. Linux does offer a frequency limit for each CPU core (`scaling_max_freq` under `/sys/devices/system/cpu/cpufreq`). We have not tried it. **If you have a good way of handling CPU heat on a Spark, please tell us.**
+What did help on one of our Sparks was limiting the ten big CPU cores to 3000 MHz instead of 3900:
+
+| | Hottest sensor | Speed |
+|---|---|---|
+| CPU-only job | 85 to 65 °C | writing 5% slower, prompts 19% slower |
+| Model on the GPU, writing | 71.5 to about 67 °C | 0 to 2.5% slower |
+| Model next to a software build | 88.8 to 77.5 °C on average | model not slower, builds 10% slower |
+
+At 2400 MHz Linux moved the work to the small cores, and the CPU-only job lost about half its speed. These are one to four runs for each setting, on one machine.
+
+Spark Guard can now do this by itself, see below.
+
 
 ## Optional: slow the CPU first
 

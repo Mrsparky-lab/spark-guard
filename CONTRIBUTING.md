@@ -5,12 +5,12 @@ Help is welcome, even if it's just your numbers.
 ## Known issues
 
 - **Only tried on ASUS Ascent GX10 machines.** We have not run it on NVIDIA's own DGX Spark or other makes.
-- **It can't do much about CPU heat.** It only lowers the GPU clock.
+- **It can't do much about CPU heat,** unless you switch on the optional CPU step. Without it, it only lowers the GPU clock.
 - **The first two steps (2600 and 2400 MHz) hardly did anything** under our heavy load, because the GPU was already running at about 2350 MHz.
 - **The quick return to full speed** on a cold machine has only been tested by replaying old readings.
 - **The narrow sudo rule** has only had its syntax checked. We ran our trials with existing sudo rights.
 - **The emergency step** has only been tested with made-up temperatures.
-- **We don't know what each sensor measures.** `TSOC` is nearly always the hottest on ours.
+- **We only know what the sensor names mean from our own tests,** see the README. An official source would be welcome.
 
 ## Where we'd like help
 
