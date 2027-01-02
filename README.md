@@ -99,6 +99,41 @@ It does not help much there. It watches every sensor, so it may well react to he
 
 None of the sensors on our Sparks is labelled as CPU. Linux does offer a frequency limit for each CPU core (`scaling_max_freq` under `/sys/devices/system/cpu/cpufreq`). We have not tried it. **If you have a good way of handling CPU heat on a Spark, please tell us.**
 
+## Optional: slow the CPU first
+
+On a Spark the CPU can be the hottest part, for example when a software build runs next to a model. Slowing the GPU hardly helps then. With `cpu_step = true`, Spark Guard first limits the big CPU cores to 3000 MHz instead of 3900. It only slows the GPU if that is not enough. This is **off** by default.
+
+**When it acts:** at the same 90 °C, but only if the CPU sensors (`TS0E`, `TS0P`, `TS1E`, `TS1P`) are at least 3 °C hotter than the GPU one (`TGPU`). If those names are missing, or your machine has other CPU cores, the step stays off. On the way back, the GPU gets its speed back first and then the CPU. At 98 °C both limits go on together.
+
+**What it did on our worker** on 2 January 2027, with a model writing while software was built over and over, 13 minutes each time:
+
+| | Old guard (GPU only), two runs | With the CPU step |
+|---|---|---|
+| Hottest sensor, average | 88.9 and 88.6 °C | 81.9 °C |
+| Time at 90 °C or more | 42% and 37% | 8% |
+| GPU slow-downs | 4 and 5 | 0 |
+| GPU clock, average | 2214 and 2048 MHz | 2521 MHz |
+| Model writing speed | 71.0 and 69.7 tokens/s | 72.5 tokens/s |
+| One build | 32.0 and 31.3 s | 34.0 s |
+
+Keeping the big cores at 3000 MHz the whole time was cooler still: 77.5 °C on average, never above 83.2 °C, with builds of 35.0 s.
+
+**What to know:**
+
+- It reacts after three hot checks, so short peaks still get through. The highest reading was 93.4 °C.
+- It see-saws too. Twice it was hot again within a minute or so of lifting the limit, so the wait got longer.
+- One trial on one ASUS GX10. Going on to slow the GPU as well, and the 98 °C step, are only tested with made-up temperatures.
+- Don't set the limit much lower. At 2400 MHz Linux moved the work to the small cores, and a CPU-only job lost about half its speed.
+
+**To use it,** install the small helper that changes the limit, then set `cpu_step = true` in your config and make the sudo rule again:
+
+```
+sudo install -m 0755 sparkguard-cpu /usr/local/sbin/sparkguard-cpu
+sparkguard-cpu check        # says nothing if your machine is suitable
+```
+
+The helper knows four fixed words and takes no numbers. The sudo rule allows only `limit` and `restore`. `sparkguard.py reset` also lifts the CPU limit. To remove the helper: `sudo rm /usr/local/sbin/sparkguard-cpu`.
+
 ## Set it up
 
 1. **Try a dry run.** It reads real temperatures and logs what it would do, without changing anything.
